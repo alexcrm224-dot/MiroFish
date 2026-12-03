@@ -12,6 +12,10 @@ WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends build-essential git && rm -rf /var/lib/apt/lists/*
 COPY backend/pyproject.toml backend/uv.lock ./backend/
 RUN cd backend && uv sync --frozen --no-dev && uv pip install --python .venv/bin/python gunicorn==23.0.0
+# This service has no GPU. Replace the CUDA build selected by the lockfile.
+RUN cd backend && uv pip install --python .venv/bin/python --reinstall --no-deps \
+    torch==2.9.1+cpu --index-url https://download.pytorch.org/whl/cpu
+RUN backend/.venv/bin/python -c "import torch; assert torch.version.cuda is None"
 COPY backend ./backend
 COPY locales ./locales
 COPY --from=frontend /src/frontend/dist ./frontend/dist
