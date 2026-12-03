@@ -15,7 +15,7 @@ RUN cd backend && uv sync --frozen --no-dev && uv pip install --python .venv/bin
 COPY backend ./backend
 COPY locales ./locales
 COPY --from=frontend /src/frontend/dist ./frontend/dist
-ENV FLASK_DEBUG=False PYTHONUNBUFFERED=1
+ENV FLASK_DEBUG=False PYTHONUNBUFFERED=1 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
 EXPOSE 10000
 WORKDIR /app/backend
 CMD ["sh", "-c", "exec .venv/bin/gunicorn --bind 0.0.0.0:${PORT:-10000} --workers 1 --threads 8 --timeout 600 'render_server:create_application()'"]
