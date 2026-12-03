@@ -772,7 +772,10 @@ class SimulationConfigGenerator:
             matched_agent_id = None
             
             # 1. 直接匹配
-            if poster_type in agents_by_type:
+            named_agents = [a for a in agent_configs if a.entity_name.strip().casefold() == poster_type.strip().casefold()]
+            if len(named_agents) == 1:
+                matched_agent_id = named_agents[0].agent_id
+            elif poster_type in agents_by_type:
                 agents = agents_by_type[poster_type]
                 idx = used_indices.get(poster_type, 0) % len(agents)
                 matched_agent_id = agents[idx].agent_id
