@@ -131,6 +131,49 @@ except ImportError as e:
     sys.exit(1)
 
 
+class LowMemoryTwitterPlatform(oasis.Platform):
+    """Rank the small trial feed with MiniLM instead of multilingual BERT.
+
+    OASIS 0.2.5's alternate Twitter trace ranker expects post_id at the
+    top level of traces, but its database stores it in the info field.
+    Rank bios and posts directly, using actual database user IDs.
+    """
+
+    _recommendation_model = None
+
+    async def update_rec_table(self):
+        from oasis.social_platform.database import fetch_table_from_db
+        from oasis.social_platform.recsys import get_recsys_model
+
+        users = fetch_table_from_db(self.db_cursor, "user")
+        posts = fetch_table_from_db(self.db_cursor, "post")
+        recommendations = []
+        if users and posts:
+            if self._recommendation_model is None:
+                self._recommendation_model = get_recsys_model("twitter")
+            texts = [user.get("bio") or "" for user in users]
+            texts += [post.get("content") or "" for post in posts]
+            vectors = self._recommendation_model.encode(
+                texts, batch_size=16, normalize_embeddings=True,
+                show_progress_bar=False,
+            )
+            scores = vectors[:len(users)] @ vectors[len(users):].T
+            for index, user in enumerate(users):
+                candidates = [i for i, post in enumerate(posts)
+                              if post["user_id"] != user["user_id"]]
+                candidates.sort(key=lambda i: float(scores[index, i]), reverse=True)
+                recommendations.extend(
+                    (user["user_id"], posts[i]["post_id"])
+                    for i in candidates[:self.max_rec_post_len]
+                )
+        with self.db:
+            self.db.execute("DELETE FROM rec")
+            self.db.executemany(
+                "INSERT INTO rec (user_id, post_id) VALUES (?, ?)",
+                recommendations,
+            )
+
+
 # IPC相关常量
 IPC_COMMANDS_DIR = "ipc_commands"
 IPC_RESPONSES_DIR = "ipc_responses"
@@ -591,7 +634,15 @@ class TwitterSimulationRunner:
         print("创建OASIS环境...")
         self.env = oasis.make(
             agent_graph=self.agent_graph,
-            platform=oasis.DefaultPlatformType.TWITTER,
+            # Use the supported MiniLM recommender instead of the default
+            # multilingual TwHIN BERT model, which exceeds small hosts' RAM.
+            platform=LowMemoryTwitterPlatform(
+                db_path=db_path,
+                recsys_type="twitter",
+                refresh_rec_post_count=2,
+                max_rec_post_len=2,
+                following_post_count=3,
+            ),
             database_path=db_path,
             semaphore=30,  # 限制最大并发 LLM 请求数，防止 API 过载
         )
