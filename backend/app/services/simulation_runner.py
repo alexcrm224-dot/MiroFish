@@ -520,6 +520,12 @@ class SimulationRunner:
                 "--config", config_path,  # 使用完整配置文件路径
             ]
             
+            # Dashboard Twitter jobs must exit after their last round so the
+            # monitor can drain graph writes and publish a terminal state.
+            # Direct CLI runs retain the optional interactive interview mode.
+            if platform == "twitter":
+                cmd.append("--no-wait")
+
             # 如果指定了最大轮数，添加到命令行参数
             if max_rounds is not None and max_rounds > 0:
                 cmd.extend(["--max-rounds", str(max_rounds)])
