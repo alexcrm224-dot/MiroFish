@@ -132,40 +132,38 @@ except ImportError as e:
 
 
 class LowMemoryTwitterPlatform(oasis.Platform):
-    """Rank the small trial feed with MiniLM instead of multilingual BERT.
+    """Bounded keyword feed ranking without loading a local embedding model.
 
-    OASIS 0.2.5's alternate Twitter trace ranker expects post_id at the
-    top level of traces, but its database stores it in the info field.
-    Rank bios and posts directly, using actual database user IDs.
+    This changes feed exposure, not the configured LLM used by the agents.
+    Retain only 500 recent posts to bound ranking memory as a trial grows.
     """
-
-    _recommendation_model = None
 
     async def update_rec_table(self):
         from oasis.social_platform.database import fetch_table_from_db
-        from oasis.social_platform.recsys import get_recsys_model
 
         users = fetch_table_from_db(self.db_cursor, "user")
-        posts = fetch_table_from_db(self.db_cursor, "post")
+        self.db_cursor.execute(
+            "SELECT post_id, user_id, content FROM post ORDER BY post_id DESC LIMIT 500"
+        )
+        posts = [dict(zip(("post_id", "user_id", "content"), row))
+                 for row in self.db_cursor.fetchall()]
+        tokens = lambda text: set(re.findall(r"\w+", (text or "").casefold()))
+        post_tokens = [tokens(post["content"]) for post in posts]
         recommendations = []
-        if users and posts:
-            if self._recommendation_model is None:
-                self._recommendation_model = get_recsys_model("twitter")
-            texts = [user.get("bio") or "" for user in users]
-            texts += [post.get("content") or "" for post in posts]
-            vectors = self._recommendation_model.encode(
-                texts, batch_size=16, normalize_embeddings=True,
-                show_progress_bar=False,
+        for user in users:
+            interests = tokens(user.get("bio"))
+            candidates = [i for i, post in enumerate(posts)
+                          if post["user_id"] != user["user_id"]]
+            def relevance(index):
+                words = post_tokens[index]
+                union = interests | words
+                return (len(interests & words) / len(union) if union else 0,
+                        posts[index]["post_id"])
+            candidates.sort(key=relevance, reverse=True)
+            recommendations.extend(
+                (user["user_id"], posts[i]["post_id"])
+                for i in candidates[:self.max_rec_post_len]
             )
-            scores = vectors[:len(users)] @ vectors[len(users):].T
-            for index, user in enumerate(users):
-                candidates = [i for i, post in enumerate(posts)
-                              if post["user_id"] != user["user_id"]]
-                candidates.sort(key=lambda i: float(scores[index, i]), reverse=True)
-                recommendations.extend(
-                    (user["user_id"], posts[i]["post_id"])
-                    for i in candidates[:self.max_rec_post_len]
-                )
         with self.db:
             self.db.execute("DELETE FROM rec")
             self.db.executemany(
@@ -634,8 +632,7 @@ class TwitterSimulationRunner:
         print("创建OASIS环境...")
         self.env = oasis.make(
             agent_graph=self.agent_graph,
-            # Use the supported MiniLM recommender instead of the default
-            # multilingual TwHIN BERT model, which exceeds small hosts' RAM.
+            # Avoid loading an embedding model for feed ranking on small hosts.
             platform=LowMemoryTwitterPlatform(
                 db_path=db_path,
                 recsys_type="twitter",
@@ -644,7 +641,7 @@ class TwitterSimulationRunner:
                 following_post_count=3,
             ),
             database_path=db_path,
-            semaphore=30,  # 限制最大并发 LLM 请求数，防止 API 过载
+            semaphore=3,  # Bound concurrent LLM requests on the 2 GB service.
         )
         
         await self.env.reset()
