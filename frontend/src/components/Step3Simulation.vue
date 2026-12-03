@@ -391,13 +391,13 @@ const doStartSimulation = async () => {
   
   isStarting.value = true
   startError.value = null
-  addLog(t('log.startingDualSim'))
+  addLog('Starting Info Plaza only to reduce memory use; Topic Community is not running.')
   emit('update-status', 'processing')
   
   try {
     const params = {
       simulation_id: props.simulationId,
-      platform: 'parallel',
+      platform: 'twitter',
       force: true,  // 强制重新开始
       enable_graph_memory_update: true  // 开启动态图谱更新
     }
