@@ -22,6 +22,7 @@ import random
 import signal
 import sys
 import sqlite3
+from action_logger import PlatformActionLogger
 from datetime import datetime
 from typing import Dict, Any, List, Optional
 
@@ -569,6 +570,30 @@ class TwitterSimulationRunner:
         
         return active_agents
     
+    def _log_new_actions(self, db_path, round_num):
+        """Publish committed OASIS trace rows exactly once for the monitor."""
+        count = 0
+        with sqlite3.connect(db_path) as connection:
+            rows = connection.execute(
+                "SELECT rowid, user_id, action, info FROM trace "
+                "WHERE rowid > ? ORDER BY rowid", (self._last_trace_rowid,)
+            ).fetchall()
+        for rowid, agent_id, action, info in rows:
+            if action not in {"refresh", "sign_up"}:
+                args = json.loads(info) if info else {}
+                if not isinstance(args, dict):
+                    args = {"info": args}
+                self._action_logger.log_action(
+                    round_num=round_num, agent_id=agent_id,
+                    agent_name=self._agent_names.get(agent_id, f"Agent_{agent_id}"),
+                    action_type=action.upper(), action_args=args,
+                    success=args.get("success", True),
+                )
+                count += 1
+            self._last_trace_rowid = rowid
+        self._total_logged_actions += count
+        return count
+
     async def run(self, max_rounds: int = None):
         """运行Twitter模拟
         
@@ -651,6 +676,16 @@ class TwitterSimulationRunner:
         self.ipc_handler = IPCHandler(self.simulation_dir, self.env, self.agent_graph)
         self.ipc_handler.update_status("running")
         
+        self._action_logger = PlatformActionLogger("twitter", self.simulation_dir)
+        self._last_trace_rowid = 0
+        self._total_logged_actions = 0
+        self._agent_names = {
+            item.get("agent_id", 0): item.get("name") or item.get("username")
+            or f"Agent_{item.get('agent_id', 0)}"
+            for item in self.config.get("agent_configs", [])
+        }
+        self._action_logger.log_round_start(0, 0)
+
         # 执行初始事件
         event_config = self.config.get("event_config", {})
         initial_posts = event_config.get("initial_posts", [])
@@ -674,6 +709,9 @@ class TwitterSimulationRunner:
                 await self.env.step(initial_actions)
                 print(f"  已发布 {len(initial_actions)} 条初始帖子")
         
+        initial_count = self._log_new_actions(db_path, 0)
+        self._action_logger.log_round_end(0, initial_count)
+
         # 主模拟循环
         print("\n开始模拟循环...")
         start_time = datetime.now()
@@ -689,7 +727,9 @@ class TwitterSimulationRunner:
                 self.env, simulated_hour, round_num
             )
             
+            self._action_logger.log_round_start(round_num + 1, simulated_hour)
             if not active_agents:
+                self._action_logger.log_round_end(round_num + 1, 0)
                 continue
             
             # 构建动作
@@ -700,7 +740,9 @@ class TwitterSimulationRunner:
             
             # 执行动作
             await self.env.step(actions)
-            
+            action_count = self._log_new_actions(db_path, round_num + 1)
+            self._action_logger.log_round_end(round_num + 1, action_count)
+
             # 打印进度
             if (round_num + 1) % 10 == 0 or round_num == 0:
                 elapsed = (datetime.now() - start_time).total_seconds()
@@ -710,6 +752,7 @@ class TwitterSimulationRunner:
                       f"- {len(active_agents)} agents active "
                       f"- elapsed: {elapsed:.1f}s")
         
+        self._action_logger.log_simulation_end(total_rounds, self._total_logged_actions)
         total_elapsed = (datetime.now() - start_time).total_seconds()
         print(f"\n模拟循环完成!")
         print(f"  - 总耗时: {total_elapsed:.1f}秒")
